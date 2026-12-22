@@ -163,6 +163,9 @@ class Emulador:
                 self.grava(self.val(f"&{x[3][4:]}" if 'FP ' not in x[3] else x[3][4:-1])(self, r), 4, v)
                 return v
             v = r[R[x[3]]] if x[0] == 'poe' else self.val(x[3])(self, r)
+            if parte == 32:  # rMAC12: leva o sinal para a parte alta
+                self.poe72(reg, S(v) << 32 | a & M)
+                return S(r[reg])
             v &= 255 if parte == 64 else M
             self.poe72(reg, a & ~((255 if parte == 64 else M) << parte) | v << parte)
             return S(r[reg])
@@ -221,9 +224,11 @@ class Emulador:
             pode = 'cond' not in i.extra or CONDS[COND[i.extra['cond']]](flag[0] & M, flag[1])
             if not pode:
                 pass
-            elif tipo == 'retorno':
+            elif tipo == 'retorno' or tipo == 'retorno_se' and CONDS[i.cond](flag[0] & M if abs(flag[0]) <= M else self.topo72(flag[0]), flag[1]):
                 r.update({k: salvo[k] for k in ('r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'FP')})
                 return
+            elif tipo == 'retorno_se':
+                pass
             elif tipo == 'prologo':
                 if not abriu:
                     r['FP'], abriu = r['SP'], True
@@ -243,6 +248,10 @@ class Emulador:
                 flag = a, b
             elif tipo == 'salto':
                 if i.cond == 'sempre' or i.extra.get('sinal') or CONDS[i.cond](flag[0] & M if abs(flag[0]) <= M else self.topo72(flag[0]), flag[1]):
+                    if i.alvo in p.funcoes and i.alvo != inicio:  # salto para outra funcao = chamada e retorno
+                        self.chama(self, i.alvo, i)
+                        r.update({k: salvo[k] for k in ('r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'FP')})
+                        return
                     prox = p.onde[i.alvo]
             elif tipo == 'laco':
                 lacos.append([p.onde[i.alvo], n + 1, r['r10']])
@@ -282,7 +291,7 @@ class Emulador:
                         i = type(i)(c.group(2), i.dst, i.src)
                         self.atribui(i)
                 else:
-                    if not i.certo and not re.search(r' & (0x4000|0x1fff)$', t):
+                    if not i.certo:
                         raise ValueError(t)
                     v = self.atribui(i)
                     if muda_flags(i) or 'acc' in i.extra and i.extra['acc'][0] != 'grava':

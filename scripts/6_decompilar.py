@@ -27,7 +27,6 @@ def par(e):
     return f'({e})'
 
 
-MASCARA = re.compile(r' & (0x4000|0x1fff)$')  # valores deduzidos pelo padrao da tabela
 
 
 class Decompilador:
@@ -420,7 +419,7 @@ class Decompilador:
                 flag = None
                 continue
             m = re.match(r'(?:se \((.+?)\) )?(\w+\[.*?\]|\S+) (\+?=) (.*)', t)
-            if not m or i.tipo == 'cmp' or m.group(2) == '0' or not i.certo and not MASCARA.search(t):
+            if not m or i.tipo == 'cmp' or m.group(2) == '0' or not i.certo:
                 for r in list(val):
                     escreve(r)
                 for r in i.dst:
@@ -430,8 +429,6 @@ class Decompilador:
                     flag = None
                 continue
             cond, esq, op, dire = m.groups()
-            if not i.certo:
-                dire = MASCARA.sub(r' & INCERTO(\1)', dire)
             if dire == 'SP':  # endereco do topo: argumento passado por copia
                 poe_pilha()
                 dire = f'&FP[{num(D)}]'
@@ -574,6 +571,10 @@ class Decompilador:
                 return
             if alvo == sai_laco:
                 saida.append((nivel, 'break;'))
+                return
+            if alvo not in pos and alvo in self.p.funcoes:  # salto com condicao para outra funcao = chamada e retorno
+                c = self.chama_c(self.p.funcoes[alvo], f)
+                saida.append((nivel, c if c.startswith('return') else f'{{ {c} return; }}'))
                 return
             if alvo not in pos:
                 raise ValueError(f'salto para fora da funcao: {alvo:06x}')

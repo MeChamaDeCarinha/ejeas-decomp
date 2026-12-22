@@ -1,4 +1,5 @@
-"""Decodificador das instrucoes Kalimba (modo de 16 bits com prefixos) deduzido do firmware do V6 PRO+.
+"""Decodificador das instrucoes Kalimba (modo de 16 bits com prefixos) deduzido do firmware do V6 PRO+
+e conferido com o desmontador da Qualcomm (11_comparar_oficial.py).
 
 decodificar(palavras, pc) -> Ins. Enderecos sao em bytes, relativos ao inicio da particao 9.
 Instrucoes ainda sem significado confirmado viram op_XXX(...) com certo=False.
@@ -13,10 +14,11 @@ TAM = [1, 1, 2, 2, 4, 1, 2, 4]
 FLASH = 0x78000000
 # condicoes do salto longo (4 bits) e do curto (3 bits)
 COND = ['==', '!=', '>=u', '<u', 'neg', 'pos', 'v', 'nv', '>u', '<=u', '>=', '<', '>', '<=', '?', 'sempre']
-CURTA = ['==', '!=', '<u', '>=u', '<', '>', '<=', 'sempre']
-# 16 valores de deslocamento curto; os marcados em INCERTO nao foram confirmados
+CURTA = ['==', '!=', '<u', '>=', '<', '>', '<=', 'sempre']
+# registradores de indice e de tamanho, usados so na partida do chip e nas interrupcoes
+BANCO2 = ['I0', 'I1', 'I2', 'I3', 'I4', 'I5', 'I6', 'I7', 'M0', 'M1', 'M2', 'M3', 'L0', 'L1', 'L4', 'L5']
+# 16 valores de deslocamento curto
 DESLOC = [1, 2, 3, 4, 5, 6, 7, 8, 12, 14, 16, 20, 22, 24, 31, 32]
-INCERTO_DESLOC = set()
 
 
 @dataclass
@@ -108,6 +110,8 @@ def _curta(x, pc):
                 return _bin(c + 8, c + 8, '+', a + 8)
         if o == 5 and x >> 6 & 7 == 0 and c == 0 and a:
             return Ins(f'I0 = {R[a]}', (), (a,))
+        if o == 5:
+            return Ins(f'{BANCO2[x >> 5 & 8 | c]} = {R[a]}', (), (a,), certo=False)
         if o in (1, 3):
             return _bin(c, a, '+c' if o == 1 else '-c', b)
         return None
@@ -146,6 +150,9 @@ def _curta(x, pc):
                 return Ins(f'chama *{R[c]}', (2, 3), (c,), 'chama_reg')
             if a == 3:
                 return Ins('retorna', (), (), 'retorno') if c == 0 else Ins(f'salta *{R[c]}', (), (c,), 'salta_reg')
+        if 0x4800 < x < 0x4840 and a and c:
+            regs = tuple(range(a, a + c))
+            return Ins('desempilha ' + ', '.join(R[k] for k in regs), regs)
         if 0x4800 <= x < 0x4C00:
             return Ins('restaura registradores', (), (), 'epilogo')
         return None
@@ -155,15 +162,15 @@ def _curta(x, pc):
         op = '>>s' if x & 0x800 else '<<' if x & 0x400 else '>>'
         if x & 0xC00 == 0xC00:
             return None
-        i = _bin(c, a, op, DESLOC[k4], True)
-        i.certo = k4 not in INCERTO_DESLOC
-        return i
+        return _bin(c, a, op, DESLOC[k4], True)
     if topo == 6:
         return _salto(pc + sx(x & 0x1FF, 9) * 2, CURTA[x >> 9 & 7])
     if topo == 7:
         k, g = x >> 3 & 31, x >> 8 & 15
         if g == 1:
             return Ins(f'{R[c + 8]} = {num(k)}', (c + 8,), ())
+        if g in (3, 11):
+            return Ins(f'{BANCO2[c + 8]} = {k - 32 if g == 11 else k}', certo=False)
         if g == 5:
             return _bin(c + 8, c + 8, '+', k, True)
         if g in (12, 13):
@@ -172,11 +179,8 @@ def _curta(x, pc):
         return None
     if topo == 12:
         k = k4 | (x >> 10 & 1) << 4
-        certo = k not in (24, 27)
-        v = {26: 0xFFFF, 28: 0xFFFFF, 29: 0x7FF00000, 30: 0x7FFFFFFF, 31: 0x80000000}.get(k) or mascara(k)
-        i = _bin(c, a, '|' if x >> 11 & 1 else '&', v, True)
-        i.certo = certo
-        return i
+        v = {24: 0x7FFF, 25: 0x8000, 26: 0xFFFF, 27: 0x10000, 28: 0xFFFFF, 29: 0x7FF00000, 30: 0x7FFFFFFF, 31: 0x80000000}.get(k)
+        return _bin(c, a, '|' if x >> 11 & 1 else '&', v or mascara(k), True)
     if topo == 13:
         op = x >> 9 & 7
         k = x >> 3 & 0x3F  # 0-55 = variavel local; 56-63 = -8 a -1, argumentos recebidos pela pilha
@@ -211,8 +215,8 @@ def _longa(w, pc):
             i = Ins('', (2, 3), (), 'chamada', pc + (sx(alto >> 4, 8) << 21) + (p << 9) + baixo * 2)
             i.extra = {'cond': alto & 15}
             return i
-        if g >= 4 and n == 1:
-            return _salto(pc + ((sx(p >> 4, 8) << 10) + ((x >> 8 & 15) << 6) + (x >> 1 & 0x3F)) * 2, COND[C])
+        if g >= 4 and n < 3:
+            return _salto(pc + ((sx(alto << 8 | p >> 4, 8 + ba) << 10) + ((x >> 8 & 15) << 6) + (x >> 1 & 0x3F)) * 2, COND[C])
     if topo == 14 and x >> 4 & 15 == 5 and n == 2 and w[0] == 0xF780:
         v = FLASH + (p << 8 | (x >> 8 & 15) << 4 | x & 15)
         return Ins(f'empilha {num(v)}', ptr=v)
@@ -232,6 +236,8 @@ def _longa(w, pc):
         ptr = v if v >> 24 == 0x78 else None
         if x & 0x400:
             return _bin(C, C, '+', v, True)
+        if p >> 11:
+            return Ins(f'{BANCO2[C]} = {num(v)}', certo=False, ptr=ptr)
         return Ins(f'{R[C]} = {num(v)}', (C,), (), ptr=ptr)
     if x >> 13 == 1:
         v = sx(alto << 14 | (k4 & 3) << 12 | (x >> 11 & 3) << 10 | x & 0x3FF, 14 + ba)
@@ -254,8 +260,8 @@ def _longa(w, pc):
         return Ins('SP = desempilha')
     if op in (0xCD1, 0xDD1, 0xCD5, 0xDD5) and n == 1:  # 32 bits com deslocamento nao multiplo de 4
         return _mem(4 if op & 4 == 0 else 7, A, sx(i8, 8) * 2 + (topo == 13), D)
-    if op == 0xCF5 and n == 2 and alto >> 4 in (4, 12):
-        return _mem(4 if alto >> 4 == 4 else 7, A, sx((alto & 7) << 8 | i8, 11), D)
+    if op == 0xCF5 and n == 2 and alto >> 4 in (4, 6, 12):  # 16 bits em endereco impar
+        return _mem({4: 2, 6: 3, 12: 6}[alto >> 4], A, sx((alto & 7) << 8 | i8, 11), D)
     if op == 0xC02 and p == 0x010 and D == 0:
         return Ins('rMAC = u32[I0]', (1,))
     if op == 0xCF0 and p == 0x30F:
@@ -271,6 +277,14 @@ def _longa(w, pc):
         if cc != 15:
             i.extra = {'cond': cc}
         return i
+    if op == 0xCDC and n == 1 and D == 0 and i8 < 16 and A == 13:
+        return Ins('retorna', tipo='retorno') if cc == 15 else Ins('', (), (), 'retorno_se', None, COND[cc])
+    if op == 0xCDC and p == 0xE0F and D == 0:
+        return Ins('fim da interrupcao', tipo='retorno', certo=False)
+    if op == 0xCD8 and n == 1 and B == 0 and cc == 15:
+        return Ins(f'{R[D]} = SIGNDET {R[A]}', (D,), (A,), certo=False)
+    if op == 0xC8D and n == 2 and D == 0:
+        return Ins(f'kalcode({x & 0xFFF:#x}, {p:#x})', certo=False)
     if op == 0xCD9 and i8 == 0:
         return Ins(f'Div = {R[D]} / {R[A]}', (), (A, D))
     # x[11:7] escolhe a conta; o resto escolhe de onde vem o segundo valor
@@ -328,6 +342,8 @@ def _longa(w, pc):
     if f in (0xCE9, 0xCED) and n == 1:
         return Ins(f"{R[D]} = {num(v)} {'<<' if f == 0xCE9 else '<<s'} {R[A]}", (D,), (A,))
     if f in (0xC09, 0xC29) and n == 2:
+        if topo == 12:  # 13 = endereco positivo; 12 = com sinal, para os registradores do chip, no fim do espaco
+            v = sx(v & 0xFFFF, 16)
         m, s = f'u32[{num(v)}]', '+' if f == 0xC09 else '-'
         if D == 0:
             return Ins(f'compara {R[A]}, {m}' if s == '-' else f'testa {R[A]} + {m}', (), (A,), 'cmp',
@@ -388,6 +404,10 @@ PARTE = ('alta', 'meio', 'baixa')
 def expandir(ins):
     """Torna explicito o que a instrucao faz por baixo: transporte (carry) e acumulador de 72 bits."""
     ins = list(ins)
+    for n, (pc, w, i) in enumerate(ins):
+        if i.tipo == 'retorno_se':  # retorno com condicao = salto para o proximo retorno da funcao
+            fim = next(q for q, _, j in ins[n:] if j.tipo == 'retorno')
+            ins[n] = pc, w, _salto(fim, i.cond)
     acc = any('acc' in i.extra or re.search(r'\((UU|US|SU|SS)\)$', i.txt) for _, _, i in ins)
     out, ligados = [], set()
     for n, (pc, w, i) in enumerate(ins):

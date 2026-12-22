@@ -49,7 +49,7 @@ static inline u32 parte_alta(acc x) { return (u32)(s32)(x >> 64); }
 static inline u32 parte_meio(acc x) { return (u32)(x >> 32); }
 static inline u32 parte_baixa(acc x) { return (u32)x; }
 static inline acc acc_alta(acc x, u32 v) { return acc72((acc)((unsigned __int128)v << 64) | (x & (acc)0xFFFFFFFFFFFFFFFFull)); }
-static inline acc acc_meio(acc x, u32 v) { return (x & ~((acc)0xFFFFFFFFu << 32)) | ((acc)v << 32); }
+static inline acc acc_meio(acc x, u32 v) { return (acc)(s32)v * ((acc)1 << 32) | (x & (acc)0xFFFFFFFFu); } /* rMAC12: leva o sinal para a parte alta */
 static inline acc acc_baixa(acc x, u32 v) { return (x & ~(acc)0xFFFFFFFFu) | v; }
 static inline acc acc_esq(acc x, int n) { return n > 71 ? 0 : acc72((acc)((unsigned __int128)x << n)); }
 static inline acc acc_dir(acc x, int n) { return n > 71 ? 0 : acc72((acc)(((unsigned __int128)x & MASC72) >> n)); }
@@ -79,7 +79,6 @@ static inline u32 poe_pilha(const u32 *a, u32 n) {
 
 #define repete(n) for (u32 vezes_ = (n); vezes_; vezes_--)
 #define TXT(endereco, texto) ((u32)(endereco)) /* o texto e so para leitura; os bytes estao na flash */
-#define INCERTO(x) (x) /* valor deduzido, sem confirmacao */
 
 typedef u32 (*funcao_t)(u32, u32, u32, u32);
 typedef struct { u32 endereco; funcao_t f; } entrada_t;

@@ -1,9 +1,12 @@
 """Carrega a particao do aplicativo e separa instrucoes, funcoes, textos e chamadas."""
 import bisect, collections, re, struct
 from dataclasses import dataclass, field
-from kalimba import FLASH, decodificar, expandir
+from kalimba import FLASH, Ins, decodificar, expandir
 
 PREFIXO = 15
+# antes de 0x8c: partida e copia de memoria em modo de 32 bits, e um cabecalho.
+# 0x286 = continuacao da partida, 0x31a = parada, 0x31c = rotina logo depois dela: nenhuma chamada comum aponta para elas
+INICIO, PARTIDA = 0x8C, {0x286, 0x31A, 0x31C}
 
 
 @dataclass
@@ -23,6 +26,8 @@ class Programa:
         d = self.dados
         self.fim_codigo = min(m.start() for m in re.finditer(rb'(?:[\x20-\x7e\n]{8,}\x00){4}', d)) & ~1
         self.h = struct.unpack('<%dH' % (len(d) // 2), d[:len(d) // 2 * 2])
+        while self.h[self.fim_codigo // 2 - 1] != 0x4CD8:  # depois do ultimo retorno so ha tabelas
+            self.fim_codigo -= 2
         self.textos = {m.start(): m.group()[:-1].decode() for m in
                        re.finditer(rb'(?<=\x00)[\x20-\x7e\n\r\t]{3,}\x00', d) if m.start() >= self.fim_codigo}
         self._varrer()
@@ -31,12 +36,26 @@ class Programa:
             i = f.ins[0][2]
             if re.match(r'empilha r[4-9]\b', i.txt):  # na entrada, e o registrador do chamador sendo salvo
                 i.tipo, i.src, i.extra = 'prologo', (), {'pilha': 4 * (i.txt.count(',') + 1)}
-                i.txt = 'salva registradores'
-            f.ins = expandir(f.ins)
+                pares, i.txt = i.txt.replace('empilha', 'desempilha'), 'salva registradores'
+                for _, _, j in f.ins:
+                    if j.txt == pares:
+                        j.txt, j.tipo, j.dst = 'restaura registradores', 'epilogo', ()
+            f.ins = expandir(self._cauda(f))
         self._nomes()
 
+    def _cauda(self, f):
+        """Salto direto para o comeco de outra funcao = chamada e retorno."""
+        saida = []
+        for pc, w, i in f.ins:
+            if i.tipo == 'salto' and i.cond == 'sempre' and i.alvo in self.funcoes and i.alvo != f.inicio:
+                self.funcoes[i.alvo].chamada_por.add(f.inicio)
+                saida += [(pc, w, Ins('', (2, 3), (), 'chamada', i.alvo)), (pc, w, Ins('retorna', tipo='retorno'))]
+            else:
+                saida.append((pc, w, i))
+        return saida
+
     def _varrer(self):
-        self.ins, i, n = [], 0x80 // 2, self.fim_codigo // 2
+        self.ins, i, n = [], INICIO // 2, self.fim_codigo // 2
         while i < n:
             j = i
             while j < n - 1 and self.h[j] >> 12 == PREFIXO and j - i < 4:
@@ -48,7 +67,7 @@ class Programa:
     def _funcoes(self):
         pcs = {pc for pc, _, _ in self.ins}
         alvos = collections.Counter(i.alvo for _, _, i in self.ins if i.tipo == 'chamada' and i.alvo in pcs)
-        inicios, anterior = {0x80}, None
+        inicios, anterior = {INICIO} | PARTIDA, None
         for pc, w, i in self.ins:
             depois = anterior in ('retorno', 'salta_reg') or anterior == 'nada'
             if i.tipo == 'prologo' and depois or pc in alvos and (alvos[pc] > 1 or depois or i.tipo == 'prologo'):
