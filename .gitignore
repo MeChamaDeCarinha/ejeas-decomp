@@ -1,0 +1,7 @@
+# Firmware da EJEAS/Qualcomm e tudo que contem o codigo dele: baixe e gere localmente
+/firmware/*
+!/firmware/SHA256SUMS
+/particoes/
+/extraidos/
+/mapas/
+__pycache__/
