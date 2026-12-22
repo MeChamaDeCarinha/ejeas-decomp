@@ -22,7 +22,7 @@ Há dois resultados, para as duas versões:
 ### O que isto não é
 
 - Não é o código-fonte original: nomes de variáveis, tipos e comentários se perderam. O fonte que recompila é assembly.
-- Não gera um firmware **modificado** pronto para gravar. A verificação (partição 0) e a assinatura no fim do arquivo são copiadas do original e só valem para ele. O aparelho pode recusar um arquivo alterado ou parar de funcionar com ele.
+- Não gera um firmware **modificado** pronto para gravar. O arquivo é assinado com RSA-2048 (PSS), conferido pelo aparelho na atualização; a verificação (partição 0) e a assinatura no fim do arquivo são copiadas do original e só valem para ele. O aparelho recusa um arquivo alterado. Ver [`docs/formato.md`](docs/formato.md#atualização-e-validação).
 - Só o aplicativo (partição 9) e o seu tamanho na partição 1 são refeitos. As outras partições são copiadas do original.
 - O programa no PC não simula o rádio, o áudio nem os botões. Ele permite chamar as funções uma a uma. As que esperam uma resposta do chip podem não terminar.
 - Cobre o aplicativo (partição 9). A partição 5, provavelmente o sistema da Qualcomm, ficou de fora.
@@ -139,19 +139,19 @@ python3 scripts/11_comparar_oficial.py particoes 1.7.0 fonte/1.7.0/obj/app.lst
 
 ## Estrutura
 
-| Caminho                                                                            | Conteúdo                                                      |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `docs/formato.md`                                                                  | formato do arquivo e das instruções                           |
-| `docs/funcoes.md`                                                                  | funções identificadas                                         |
-| `scripts/kalimba.py`                                                               | decodificador das instruções                                  |
-| `scripts/programa.py`                                                              | separa funções, textos e nomes                                |
-| `scripts/6_decompilar.py`, `scripts/em_c.py`                                       | geram o C                                                     |
-| `scripts/pc/`                                                                      | memória, pilha e aritmética do chip, para compilar no PC      |
-| `scripts/compilar.sh`                                                              | compila o C para o PC                                         |
-| `scripts/firmware.sh`, `9_fonte.py`, `10_empacotar.py`, `scripts/kcc/`             | geram o fonte em assembly, recompilam o firmware e comparam   |
-| `scripts/5_conferir.py`, `7_verificar.py`, `8_provar.py`, `11_comparar_oficial.py` | testes                                                        |
-| `scripts/pesquisa/`                                                                | experimentos que deduziram o formato (argumento: `particoes`) |
-| `firmware/`, `particoes/`, `extraidos/`, `mapas/`, `decomp/`, `fonte/`, `build/`   | gerados localmente, fora do git                               |
+| Caminho                                                                            | Conteúdo                                                                    |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `docs/formato.md`                                                                  | formato do arquivo, das instruções e da validação (assinatura, secure boot) |
+| `docs/funcoes.md`                                                                  | funções identificadas                                                       |
+| `scripts/kalimba.py`                                                               | decodificador das instruções                                                |
+| `scripts/programa.py`                                                              | separa funções, textos e nomes                                              |
+| `scripts/6_decompilar.py`, `scripts/em_c.py`                                       | geram o C                                                                   |
+| `scripts/pc/`                                                                      | memória, pilha e aritmética do chip, para compilar no PC                    |
+| `scripts/compilar.sh`                                                              | compila o C para o PC                                                       |
+| `scripts/firmware.sh`, `9_fonte.py`, `10_empacotar.py`, `scripts/kcc/`             | geram o fonte em assembly, recompilam o firmware e comparam                 |
+| `scripts/5_conferir.py`, `7_verificar.py`, `8_provar.py`, `11_comparar_oficial.py` | testes                                                                      |
+| `scripts/pesquisa/`                                                                | experimentos que deduziram o formato (argumento: `particoes`)               |
+| `firmware/`, `particoes/`, `extraidos/`, `mapas/`, `decomp/`, `fonte/`, `build/`   | gerados localmente, fora do git                                             |
 
 ## Ideias para continuar
 
@@ -161,4 +161,4 @@ python3 scripts/11_comparar_oficial.py particoes 1.7.0 fonte/1.7.0/obj/app.lst
 ## Cuidados
 
 - O firmware pertence à EJEAS e à Qualcomm. Não envie para o repositório os binários, os mapas, o `decomp/`, o `fonte/` nem o `build/`, que contêm o código completo, nem arquivos do ADK.
-- O arquivo parece ser assinado: o aparelho pode recusar um firmware alterado.
+- O arquivo é assinado (RSA-2048 PSS) e conferido na atualização: o aparelho recusa um firmware alterado. Há indícios de secure boot; ver [`docs/formato.md`](docs/formato.md#atualização-e-validação).

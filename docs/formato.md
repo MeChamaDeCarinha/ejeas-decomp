@@ -6,31 +6,31 @@ Deduzido dos próprios arquivos e conferido com as ferramentas Kalimba da Qualco
 
 Sequência de blocos: 8 letras de identificação, tamanho (32 bits, big-endian) e conteúdo.
 
-| Bloco      | Conteúdo                                               |
-| ---------- | ------------------------------------------------------ |
-| `APPUHDR5` | cabeçalho, identifica `QCC512Xx`                       |
-| `PARTDATA` | partição: número (32 bits, big-endian) e dados         |
-| `APPUPFTR` | 256 bytes finais, provavelmente uma assinatura digital |
+| Bloco      | Conteúdo                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `APPUHDR5` | cabeçalho, identifica `QCC512Xx`                                                                                 |
+| `PARTDATA` | partição: número (32 bits, big-endian) e dados                                                                   |
+| `APPUPFTR` | 256 bytes finais: assinatura RSA-2048 (PSS) do arquivo — ver [Atualização e validação](#atualização-e-validação) |
 
-| Partição | Conteúdo                                                 | 1.4.0 x 1.7.0 |
-| -------- | -------------------------------------------------------- | ------------- |
-| 0        | 16 bytes, provavelmente verificação                      | muda          |
-| 1        | tabela da imagem                                         | muda          |
-| 4, 6     | dados e configuração                                     | iguais        |
-| 5        | código, provavelmente do sistema (outro núcleo)          | igual         |
-| 7        | arquivos: avisos sonoros, configuração, módulos de áudio | muda          |
-| 9        | **aplicativo**, alvo principal                           | muda          |
+| Partição | Conteúdo                                                                                               | 1.4.0 x 1.7.0 |
+| -------- | ------------------------------------------------------------------------------------------------------ | ------------- |
+| 0        | 16 bytes de verificação (não é hash simples — ver [Atualização e validação](#atualização-e-validação)) | muda          |
+| 1        | tabela da imagem                                                                                       | muda          |
+| 4, 6     | dados e configuração                                                                                   | iguais        |
+| 5        | código, provavelmente do sistema (outro núcleo)                                                        | igual         |
+| 7        | arquivos: avisos sonoros, configuração, módulos de áudio                                               | muda          |
+| 9        | **aplicativo**, alvo principal                                                                         | muda          |
 
 **Partição 1.** `Imag`, depois pares (campo, valor) de 32 bits até `END`. O campo `0x0C02` é o tamanho da partição 9, e o `0x0C05`, o espaço reservado para ela (`0x90000` na 1.4.0, `0xa0000` na 1.7.0).
 
 ## Partição 9
 
-| Trecho                                        | Conteúdo                                                                               |
-| --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `0x00`–`0x68`                                 | partida e `memcpy(destino, origem, tamanho)` (em `0x0c`), em modo de 32 bits (_Maxim_) |
-| `0x68`–`0x8c`                                 | cabeçalho: um número por versão, marcas e ponteiros                                    |
-| `0x8c`–`0x780f0` (1.4.0) ou `0x7edb4` (1.7.0) | código em modo de 16 bits (_Minim_)                                                    |
-| até o fim                                     | tabelas e textos                                                                       |
+| Trecho                                        | Conteúdo                                                                                    |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `0x00`–`0x68`                                 | partida e `memcpy(destino, origem, tamanho)` (em `0x0c`), em modo de 32 bits (_Maxim_)      |
+| `0x68`–`0x8c`                                 | cabeçalho: um número por versão, a marca `sppA` ("Apps"), o mágico `0x17bec0de` e ponteiros |
+| `0x8c`–`0x780f0` (1.4.0) ou `0x7edb4` (1.7.0) | código em modo de 16 bits (_Minim_)                                                         |
+| até o fim                                     | tabelas e textos                                                                            |
 
 No assembly oficial, `kas -minim` gera instruções de 32 bits marcadas como Minim, e `klink --relax` as encurta para 16. Na 1.4.0, uma única chamada (`0x64a5c`) ficou na forma longa embora coubesse na curta. O ligador sempre a encurta, então o `10_empacotar.py` acerta o destino dela depois.
 
@@ -86,3 +86,25 @@ Cada instrução tem 16 bits. Palavras `Fxxx` são prefixos que ampliam a consta
 
 - `kalcode(8d008000)` e `kalcode(8d028000)`, na partida: nem o desmontador oficial dá um nome a elas.
 - Se `rMAC = r1 LSHIFT 0 (LO)`, na divisão de 64 por 32 bits (`0x396`), leva o sinal para a parte alta. O C supõe que não.
+
+## Atualização e validação
+
+A atualização é feita pelo app do celular, pelo protocolo **GAIA Upgrade** da Qualcomm, por Bluetooth (há `gaiaSetGattUpgradeInProgress`, indicando GATT/BLE). O arquivo chega em pedaços e é gravado numa área reserva. **A validade só é conferida numa fase própria, depois de o arquivo inteiro ter chegado, antes de confirmar e reiniciar no firmware novo** — não a cada boot.
+
+No aplicativo, o caminho é `func_0601c0` (máquina de estados) → `func_060654` (mensagens `0x302` e `0x40a`) → `func_061648` (validação). Se falha, `func_060a8c(0x3d)` aborta a atualização; o commit só é alcançado depois de validar. A validação é o único ponto de controle.
+
+`func_061648` faz, em ordem:
+
+1. **SHA-256** da imagem recebida (`func_07a982`, operação do chip);
+2. recupera o bloco assinado com **RSA-2048**, expoente **65537** (`func_06c328` = `s^65537 mod n`, por multiplicação de Montgomery `func_06e500`); a chave pública (módulo) fica em `0x7808d5ec`;
+3. verifica a assinatura no esquema **RSASSA-PSS** (`func_0617f2` = EMSA-PSS-VERIFY; máscara por MGF1 em `func_0619f6`). Os 256 bytes finais do arquivo (`APPUPFTR`) são essa assinatura.
+
+A `func_0617f2` é um EMSA-PSS-VERIFY completo: checa o trailer `0xbc`, os bits do topo zerados, o padding `PS` de zeros, o marcador `0x01`, e compara os 32 bytes de `H' = SHA256(0⁸ ‖ mHash ‖ salt)` com `H`. Todos os caminhos que retornam "válido" passam por essa comparação. Sem a chave privada da EJEAS, não há como forjar um arquivo que passe.
+
+### Indícios de secure boot
+
+- O firmware de sistema (partição 5) tem o nome de build `aura_p0_d01_signed`: imagem **assinada**. "Aura" é o codinome da família QCC512x.
+- A partição 0 (16 bytes) e o rodapé da partição 1 (16 bytes) têm entropia máxima e **não são hash simples** de nenhuma partição (testados MD5, SHA-1, SHA-256 e truncados): são MAC com chave ou parte da cadeia de assinatura, não recalculáveis sem segredo.
+- O aplicativo (partição 9) não tem assinatura embutida no fim; sua integridade depende desses blocos e da assinatura do DFU.
+
+Se o secure boot está **ativado** depende dos fusíveis (eFuses) do chip, que são estado de hardware e **não estão nos arquivos** — uma imagem assinada é idêntica num chip com e sem o fusível queimado. Os indícios (build assinado, RSA-2048 no DFU, blocos de 16 bytes não recalculáveis) apontam para ligado, mas não provam. Uma imagem modificada gravada direto na flash só rodaria se o secure boot estiver desligado.

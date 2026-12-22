@@ -37,6 +37,20 @@ Identificadas pelo comportamento no C.
 | `func_07dd18`, `func_000394`                | divisão de 64 bits com sinal; de 64 por 32 bits                          |
 | `func_06e500`                               | multiplicação modular de 2048 bits do RSA (Montgomery)                   |
 
+## Atualização e validação do firmware
+
+Confere a imagem recebida antes de instalar. Detalhes em [formato.md](formato.md#atualização-e-validação).
+
+| Endereço                     | Papel                                                         |
+| ---------------------------- | ------------------------------------------------------------- |
+| `func_0601c0`                | máquina de estados da atualização (GAIA Upgrade)              |
+| `func_060654`                | trata as mensagens `0x302`/`0x40a`: valida e, se OK, confirma |
+| `func_061648`                | valida o firmware: SHA-256 + assinatura RSA-2048 PSS          |
+| `func_0617f2`                | verificação da assinatura (EMSA-PSS-VERIFY)                   |
+| `func_0619f6`                | máscara MGF1 do PSS                                           |
+| `func_06c328`                | RSA: `s^65537 mod n` (módulo em `0x7808d5ec`)                 |
+| `func_07a982`, `func_06199a` | calculam SHA-256 de um trecho (operação do chip)              |
+
 ## Mensagens do intercomunicador (`func_002f1c`)
 
 | Código | Ação                                   |
