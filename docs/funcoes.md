@@ -4,7 +4,7 @@ Nomes vindos dos textos de log. Os papéis marcados com "?" são interpretação
 
 | Endereço | Nome ou papel |
 |---|---|
-| `func_07bbf0` | escreve no log (`log_printf` no pseudo-C) |
+| `func_07bbf0` | escreve no log (`log_printf` no C) |
 | `func_002f1c` | central de mensagens do intercomunicador |
 | `func_0027ea`, `func_002860` | áudio do intercomunicador conectado / desconectado |
 | `func_0028c4`, `func_00292a` | pede conexão / desconexão do áudio |
@@ -19,7 +19,7 @@ Nomes vindos dos textos de log. Os papéis marcados com "?" são interpretação
 | `func_01835c`, `func_0183ac`, `func_0183e0` | pareamento EUC: início, sucesso, falha |
 
 ## Biblioteca
-Identificadas pelo comportamento no pseudo-C.
+Identificadas pelo comportamento no C.
 
 | Endereço | Papel |
 |---|---|
@@ -29,6 +29,12 @@ Identificadas pelo comportamento no pseudo-C.
 | `func_0778aa`, `func_077c9a` | envia mensagem agora / com atraso em ms: (tarefa, código, dados, atraso) |
 | `func_077f5e` | cancela todas as mensagens de um código; devolve quantas eram |
 | `func_07de54` | SHA-256: (dados, tamanho, saída) |
+| `func_07bbfe`, `func_07bc64` | `sprintf` (formato e valores na pilha) / núcleo do `printf` |
+| `func_07d130`, `func_07dc08`, `func_07d84a` | soma, subtração e multiplicação de `double` |
+| `func_07dbac`, `func_07dc86`, `func_07db82` | inteiro para `double`, com e sem sinal; troca de sinal |
+| `func_07de04`, `func_07de22` | divisão e resto de 32 bits sem sinal |
+| `func_07dd18`, `func_000394` | divisão de 64 bits com sinal; de 64 por 32 bits |
+| `func_06e500` | multiplicação modular de 2048 bits do RSA (Montgomery) |
 
 ## Mensagens do intercomunicador (`func_002f1c`)
 | Código | Ação |

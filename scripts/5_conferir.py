@@ -11,7 +11,7 @@ alvos = bons = 0
 exemplos = []
 for f in p.funcoes.values():
     ini = {pc for pc, _, _ in f.ins}
-    defs = {1, 2, 3, 4, 5, 14, 13, 0}
+    defs = {1, 2, 3, 4, 5, 14, 13, 0, 16, 17, 18, 19}
     lido = False
     for n, (pc, w, i) in enumerate(f.ins):
         tot += len(w)

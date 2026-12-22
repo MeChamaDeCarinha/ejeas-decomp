@@ -1,7 +1,7 @@
 """Carrega a particao do aplicativo e separa instrucoes, funcoes, textos e chamadas."""
 import bisect, collections, re, struct
 from dataclasses import dataclass, field
-from kalimba import FLASH, decodificar
+from kalimba import FLASH, decodificar, expandir
 
 PREFIXO = 15
 
@@ -27,6 +27,12 @@ class Programa:
                        re.finditer(rb'(?<=\x00)[\x20-\x7e\n\r\t]{3,}\x00', d) if m.start() >= self.fim_codigo}
         self._varrer()
         self._funcoes()
+        for f in self.funcoes.values():
+            i = f.ins[0][2]
+            if re.match(r'empilha r[4-9]\b', i.txt):  # na entrada, e o registrador do chamador sendo salvo
+                i.tipo, i.src, i.extra = 'prologo', (), {'pilha': 4 * (i.txt.count(',') + 1)}
+                i.txt = 'salva registradores'
+            f.ins = expandir(f.ins)
         self._nomes()
 
     def _varrer(self):
@@ -56,24 +62,63 @@ class Programa:
             f.prologo |= t[0] == f.inicio and t[2].tipo == 'prologo'
         # depois da ultima funcao vem codigo de 32 bits e dados: corta no fim do trecho alcancavel
         ultima = self.funcoes[L[-1]]
-        ins = {pc: (i, pc + 2 * len(w)) for pc, w, i in ultima.ins}
-        vistos, fila = set(), [ultima.inicio]
-        while fila:
-            pc = fila.pop()
-            if pc not in ins or pc in vistos:
-                continue
-            vistos.add(pc)
-            i, prox = ins[pc]
-            if i.tipo == 'salto':
-                fila.append(i.alvo)
-            if i.tipo not in ('retorno', 'salta_reg') and not (i.tipo == 'salto' and i.cond == 'sempre'):
-                fila.append(prox)
-        ultima.fim = ins[max(vistos)][1]
-        ultima.ins = [x for x in ultima.ins if x[0] < ultima.fim]
+        fim = max(self._alcanca(ultima, ultima.inicio))
+        ultima.ins = [x for x in ultima.ins if x[0] <= fim]
+        ultima.fim = fim + 2 * len(ultima.ins[-1][1])
+        self._partir()
         for f in self.funcoes.values():
             for _, _, i in f.ins:
                 if i.tipo == 'chamada' and i.alvo in self.funcoes:
                     self.funcoes[i.alvo].chamada_por.add(f.inicio)
+
+    def tabela(self, f, n):
+        """Destinos do salto por registrador na posicao n, lidos da tabela na flash."""
+        for _, _, j in reversed(f.ins[max(0, n - 4):n]):
+            m = re.search(r'u32\[(r\w+) \+ (0x78\w+)\]', j.txt)
+            if m:
+                o, alvos = int(m.group(2), 16) - FLASH, []
+                while o + 4 <= len(self.dados) and len(alvos) < 512:
+                    v = struct.unpack_from('<I', self.dados, o)[0]
+                    if not v & 1 or not f.inicio <= v - 1 < f.fim:
+                        break
+                    alvos.append(v - 1)
+                    o += 4
+                return alvos
+        return []
+
+    def _alcanca(self, f, inicio):
+        """Enderecos de f a que se chega a partir de inicio."""
+        onde = {pc: n for n, (pc, _, _) in enumerate(f.ins)}
+        vistos, fila = set(), [inicio]
+        while fila:
+            pc = fila.pop()
+            if pc not in onde or pc in vistos:
+                continue
+            vistos.add(pc)
+            n = onde[pc]
+            i = f.ins[n][2]
+            if i.tipo == 'salto':
+                fila.append(i.alvo)
+            if i.tipo == 'salta_reg':
+                fila += self.tabela(f, n)
+            if i.tipo not in ('retorno', 'salta_reg') and not (i.tipo == 'salto' and i.cond == 'sempre') and n + 1 < len(f.ins):
+                fila.append(f.ins[n + 1][0])
+        return vistos
+
+    def _partir(self):
+        """Codigo depois de um retorno, que a funcao nao alcanca e que nao volta para ela, e outra funcao."""
+        fila = [f for f in self.funcoes.values() if f.inicio >= 0x400]
+        while fila:
+            f = fila.pop()
+            v = self._alcanca(f, f.inicio)
+            n = next((n for n, (pc, _, i) in enumerate(f.ins) if pc not in v and i.txt != 'nada'), None)
+            if n is None or max(v) > f.ins[n][0] or min(self._alcanca(f, f.ins[n][0])) < f.ins[n][0]:
+                continue
+            a = f.ins[n][0]
+            g = self.funcoes[a] = Funcao(a, f.fim, f.ins[n:], prologo=f.ins[n][2].tipo == 'prologo')
+            f.fim, f.ins = a, f.ins[:n]
+            fila.append(g)
+        self.funcoes = dict(sorted(self.funcoes.items()))
 
     def texto(self, ptr):
         return self.textos.get(ptr - FLASH) if ptr is not None else None

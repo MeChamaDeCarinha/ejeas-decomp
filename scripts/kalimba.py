@@ -3,9 +3,11 @@
 decodificar(palavras, pc) -> Ins. Enderecos sao em bytes, relativos ao inicio da particao 9.
 Instrucoes ainda sem significado confirmado viram op_XXX(...) com certo=False.
 """
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 
-R = ['0', 'rMAC', 'r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'rLink', 'FP', 'r15']
+R = ['0', 'rMAC', 'r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'rLink', 'FP', 'r15',
+     'MAC', 'MACB', 'carry', 'carry2']  # 16 em diante: acumuladores de 72 bits e transporte (ver expandir)
 TIPO = ['s8', 'u8', 's16', 'u16', 'u32', 'u8', 'u16', 'u32']  # 0-4 leitura, 5-7 escrita
 TAM = [1, 1, 2, 2, 4, 1, 2, 4]
 FLASH = 0x78000000
@@ -104,18 +106,21 @@ def _curta(x, pc):
                 return _bin(c + 8, c + 8, '+', a)
             if b == 5:
                 return _bin(c + 8, c + 8, '+', a + 8)
+        if o == 5 and x >> 6 & 7 == 0 and c == 0 and a:
+            return Ins(f'I0 = {R[a]}', (), (a,))
         if o in (1, 3):
             return _bin(c, a, '+c' if o == 1 else '-c', b)
         return None
     if topo == 1:
-        if 0x1C00 < x < 0x1C40:
+        if a and 0x1C00 < x < 0x1C40:
             regs = tuple(range(a, a + c)) if c else (a + 6,)
             return Ins('empilha ' + ', '.join(R[k] for k in regs), (), regs)
-        if x >= 0x1C00:
-            return Ins('salva registradores', (), (), 'prologo')
+        if a and x >= 0x1C00:
+            alto4 = 2 if x & 0x80 else 1  # FP e rLink, ou so FP
+            return Ins('salva registradores', (), (), 'prologo', extra={'pilha': 4 * (alto4 + c) + 16 * (x >> 8 & 3)})
         if a == 0:  # endereco de variavel local
             return Ins(f'{R[c]} = &FP[{num((x >> 6 & 0x3F) * 4)}]', (c,), (14,))
-        return _bin(c, a, ['&', '|', '^', '<<', '>>', '*'][x >> 9 & 7], b)
+        return _bin(c, a, ['&', '|', '^', '<<', '<<s', '*'][x >> 9 & 7], b)
     if topo in (2, 3):
         return _bin(c, a, '-' if x >> 10 & 1 else '+', (x >> 11 & 3) << 4 | k4, True)
     if topo == 4:
@@ -174,7 +179,8 @@ def _curta(x, pc):
         return i
     if topo == 13:
         op = x >> 9 & 7
-        return _mem(op, 14, sx(x >> 3 & 0x3F, 6) * TAM[op], c)
+        k = x >> 3 & 0x3F  # 0-55 = variavel local; 56-63 = -8 a -1, argumentos recebidos pela pilha
+        return _mem(op, 14, (k - 64 if k > 55 else k) * TAM[op], c)
     op = x >> 9 & 7
     if topo == 14:
         return _mem(op, a, 0, c, x >> 6 & 7)
@@ -192,6 +198,9 @@ def _longa(w, pc):
         return Ins('', (2, 3, 4), (), 'chamada', pc + (sx(p, 12) << 9) + ((x >> 8 & 15) << 4 | x >> 1 & 15) * 2)
     if topo == 14 and x >> 4 & 15 in (4, 6) and n == 1 and not x >> 8 & 15:  # lista de registradores
         regs = [k for k in range(16) if (p << 4 | x & 15) >> k & 1]
+        if 0 in regs:  # bit 0 = FP: e a entrada ou a saida de uma funcao
+            return Ins('salva registradores', tipo='prologo', extra={'pilha': 4 * len(regs)}) if x >> 4 & 15 == 4 \
+                else Ins('restaura registradores', tipo='epilogo')
         return Ins(('empilha ' if x >> 4 & 15 == 4 else 'desempilha ') + ', '.join(R[k] for k in regs),
                    () if x >> 4 & 15 == 4 else tuple(regs), tuple(regs) if x >> 4 & 15 == 4 else ())
     if topo == 14 and x & 1 and x >> 5 & 7:
@@ -210,14 +219,15 @@ def _longa(w, pc):
     if topo == 14 and x >> 4 & 15 == 4 and n == 1 and x >> 8 & 15 == 12:
         return Ins('', (), (12,), 'laco', pc + (p << 3) + (x & 14))
     if topo == 14 and x >> 4 & 15 in (4, 6) and n == 1:  # lista com registradores especiais, em pares entrada/saida
-        return Ins('salva registradores', tipo='prologo') if x >> 4 & 15 == 4 else Ins('restaura registradores', tipo='epilogo')
+        n4 = 4 * bin(p << 4 | x & 15).count('1') + 16 * (x >> 8 & 3)
+        return Ins('salva registradores', tipo='prologo', extra={'pilha': n4}) if x >> 4 & 15 == 4 else Ins('restaura registradores', tipo='epilogo')
     if topo == 14 and x >> 4 & 15 in (4, 6):
         return None
     if topo == 14 and x >> 5 & 7 == 2:
-        v = (alto << 12 | p) << 8 | (x >> 8 & 15) << 4 | x & 15
+        v = sx((alto << 12 | p) << 8 | (x >> 8 & 15) << 4 | x & 15, 20 + ba)
         return Ins(f'empilha {num(v)}', certo=x >> 4 & 15 == 5)
     if x >> 14 == 1:
-        v = sx(alto << 20 | (p >> 4) << 13 | (x >> 11 & 7) << 10 | x & 0x3FF, 21 + ba)
+        v = sx(alto << 20 | (p >> 4 & 0x7F) << 13 | (x >> 11 & 7) << 10 | x & 0x3FF, 20 + ba)
         v &= 0xFFFFFFFF if v > 0 or n > 1 else -1
         ptr = v if v >> 24 == 0x78 else None
         if x & 0x400:
@@ -233,13 +243,21 @@ def _longa(w, pc):
         return _bin(C, A, '&', sx(alto << 17 | k4 << 13 | x & 0x1FFF, 17 + ba), True)
     if topo == 14 and not x & 0x1F0:
         op = x >> 9 & 7
-        return _mem(op, A, 0, C, k4) if n == 1 else None
+        return _mem(op, A, 0, C, x & 15) if n == 1 and not k4 else None  # x & 15 = registrador de indice
     # familia com destino no ultimo digito e origem no primeiro digito do prefixo
     A, B, cc, D, op, i8 = p >> 8, p >> 4 & 15, p & 15, x & 15, x >> 4, p & 0xFF
     if topo not in (12, 13):
         return None
     if op == 0xCF3 and n == 1 and A == 0 and i8 == 0:
-        return Ins('empilha 0')
+        return Ins(f'empilha {R[D]}', (), (D,))
+    if op == 0xCF3 and p == 0x600 and D == 15:
+        return Ins('SP = desempilha')
+    if op in (0xCD1, 0xDD1, 0xCD5, 0xDD5) and n == 1:  # 32 bits com deslocamento nao multiplo de 4
+        return _mem(4 if op & 4 == 0 else 7, A, sx(i8, 8) * 2 + (topo == 13), D)
+    if op == 0xCF5 and n == 2 and alto >> 4 in (4, 12):
+        return _mem(4 if alto >> 4 == 4 else 7, A, sx((alto & 7) << 8 | i8, 11), D)
+    if op == 0xC02 and p == 0x010 and D == 0:
+        return Ins('rMAC = u32[I0]', (1,))
     if op == 0xCF0 and p == 0x30F:
         return Ins(f'{R[D]} = SP', (D,))
     if op == 0xCF0 and p == 0x31F:
@@ -279,8 +297,11 @@ def _longa(w, pc):
             if cc != 15:
                 i.txt, i.extra = f'se ({COND[cc]}) {i.txt}', {**i.extra, 'cond': cc}
             return i
-    if op == 0xCE4 and n == 1:  # soma pequena com condicao: contagem e booleano
-        i = _bin(D, A, '+', sx(B, 4) >> 1, True)
+    if op == 0xCE4 and n == 1 and B in (2, 3, 10, 14, 15):  # soma pequena com condicao, ou extensao de sinal
+        if B > 13:
+            i = Ins(f'{R[D]} = (s{8 * (B - 13)}){R[A]}', (D,), (A,))
+        else:
+            i = _bin(D, A, '+', {2: 1, 3: -1, 10: 2}[B], True)
         if cc != 15:
             i.txt, i.extra = f'se ({COND[cc]}) {i.txt}', {'cond': cc}
         return i
@@ -290,13 +311,18 @@ def _longa(w, pc):
     v = sx(i8, 8) * 2 + (topo == 13) if n == 1 else sx(alto << 8 | i8, 8 + ba)
     f = op & 0xEFF
     if f == 0xCF1:  # operacoes de pilha
+        if n == 2:
+            v = sx(v & 0xFFFF, 16)
         if A == 3 and D == 0:
             return Ins(f"SP {'-' if v < 0 else '+'}= {abs(v)}")
         if A == 15:
             return Ins(f'empilha {R[D]} + {num(v)}', (), (D,))
         if A in (10, 14) and n == 1:
+            # registradores do banco 3: 0-2 = partes alta, media e baixa de rMAC; 7-9 = as de rMACB
             m = f"u32[{'SP' if v < 0 else 'FP'} {'-' if v < 0 else '+'} {num(abs(v))}]"
-            return Ins(f'{R[D]} = {m}', (D,)) if A == 10 else Ins(f'{m} = {R[D]}', (), (D,))
+            if v < 0 or D % 7 > 2:
+                return Ins(f'banco3[{D}] = {m}' if A == 10 else f'{m} = banco3[{D}]', certo=False)
+            return Ins(m, extra={'acc': ('le' if A == 10 else 'grava', D // 7, D % 7, m)})
     if op == 0xCF3 and p == 0x400:
         return Ins(f'desempilha {R[D]}', (D,))
     if f in (0xCE9, 0xCED) and n == 1:
@@ -316,8 +342,12 @@ def _longa(w, pc):
         return i
     if f in (0xC8D, 0xC91):
         v = sx((i8 << 1 | topo & 1) & 0xFF, 8)
-        if v == 0 or D > 13:  # monta ou le partes do acumulador de 72 bits; quais partes, nao se sabe
-            return Ins(f'{R[D]} = op_{op:03x}({R[A]}, {p:#x})', (D,), (A, D), certo=False)
+        if n == 2 and alto in (4, 5, 6) and D > 13 and i8 == 0:  # poe uma parte do acumulador
+            return Ins(f'{R[D]} parte', extra={'acc': ('poe', D - 14, (1, 2, 0)[alto - 4], A)})
+        if n == 2 and alto == 1 and D == 14 and i8 == 0:  # acumulador inteiro = registrador na parte baixa
+            return Ins(f'rMAC baixa = {R[A]}', extra={'acc': ('inteiro', 0, 2, A)})
+        if v == 0 or D > 13 or D == 1 and A == 15:
+            return Ins(f'{R[D]} = {R[A]} desloca', extra={'acc': ('desloca', D, A, v, f == 0xC91)})
         return _bin(D, A, ('<<' if v > 0 else '>>') + ('s' if f == 0xC91 and v < 0 else ''), abs(v), True)
     return Ins(f'{R[D]} = op_{op:03x}({R[A]}, {num(v)})', (D,), (A,), certo=False)
 
@@ -326,13 +356,131 @@ def decodificar(w, pc):
     i = _curta(w[0], pc) if len(w) == 1 else _longa(w, pc)
     if i is None:
         i = Ins('op(' + ' '.join('%04x' % q for q in w) + ')', certo=False)
+    if re.match(r'FP = .*[^)]$', i.txt):  # em contas, o registrador 14 e o de estado; FP so existe como base de memoria
+        i.txt, i.dst, i.src = i.txt.replace('FP', 'rFlags'), (), tuple(r for r in i.src if r != 14)
     return i
 
 
 def muda_flags(i):
-    """Contas, leituras e copias atualizam as condicoes de salto; constantes e enderecos locais nao."""
+    """Contas, leituras, escritas e copias atualizam as condicoes de salto; constantes e enderecos locais nao."""
     if i.tipo == 'cmp':
         return 'cond' not in i.extra
     d = i.txt.split(' = ', 1)[-1]
+    if i.extra.get('mudo'):
+        return False
+    if re.match(r'u\d+\[', i.txt):
+        return True
     return i.tipo == 'op' and ' = ' in i.txt and bool(i.dst and i.dst[0]) and not d.startswith('&FP') \
         and not d.lstrip('-')[0].isdigit() and 'cond' not in i.extra
+
+
+def muda_carry(i):
+    """Somas, subtracoes e comparacoes deixam o transporte; o resto nao mexe nele."""
+    d = i.txt.split(' = ', 1)[-1]
+    return i.tipo == 'cmp' and 'cond' not in i.extra or i.tipo == 'op' and not i.txt.startswith(('u', 'SP')) and bool(
+        re.match(r'(\w+ [+-]c? \w+|-r\w+|\w+ << 1)$', d)) and 'cond' not in i.extra
+
+
+NOME_ACC = ('MAC', 'MACB')
+PARTE = ('alta', 'meio', 'baixa')
+
+
+def expandir(ins):
+    """Torna explicito o que a instrucao faz por baixo: transporte (carry) e acumulador de 72 bits."""
+    ins = list(ins)
+    acc = any('acc' in i.extra or re.search(r'\((UU|US|SU|SS)\)$', i.txt) for _, _, i in ins)
+    out, ligados = [], set()
+    for n, (pc, w, i) in enumerate(ins):
+        def poe(txt, mudo=True):
+            e, d = txt.split(' = ', 1)
+            nomes = re.findall(r'\b(?:rMAC|MACB|MAC|carry2|carry|rLink|FP|r\d+)\b', d if '[' not in e else txt)
+            out.append((pc, w, Ins(txt, (R.index(e),) if e in R else (), tuple(R.index(x) for x in nomes),
+                                   extra={'mudo': True} if mudo else {})))
+        # transporte usado por uma instrucao seguinte?
+        quer = None
+        if muda_carry(i):
+            for _, _, j in ins[n + 1:]:
+                m = re.search(r' ([+-])c ', j.txt)
+                if m:
+                    quer = m.group(1)
+                    break
+                if j.tipo not in ('op', 'cmp') and not (j.tipo == 'salto' and j.cond != 'sempre') or muda_carry(j):
+                    break
+        d = i.txt.split(' = ', 1)[-1]
+        com = re.match(r'(?:testa )?(\w+) ([+-])c (\w+)$', d)
+        if quer:
+            m = re.match(r'(?:testa )?(\w+) ([+-])c? (\w+)$', d) or re.match(r'compara (\w+)(,) (\w+)$', d) or re.match(r'()(-)(\w+)$', d)
+            dobro = re.match(r'(\w+) << 1$', d)
+            a, o, b = (dobro.group(1), '+', dobro.group(1)) if dobro else m.groups()
+            o = '-' if o == ',' else o
+            ligados.add(id(j))
+            f = 'vai_um' if o == '+' else 'empresta' if quer == '-' else '1 - empresta'
+            poe(f"{'carry2' if com else 'carry'} = {f}({a or 0}, {b}, {'carry' if com else 0})")
+        if com:
+            assert id(i) in ligados, (hex(pc), i.txt)
+            a, o, b = com.groups()
+            if i.tipo == 'cmp':
+                k = next((q for q in range(n + 1, min(n + 3, len(ins))) if ins[q][2].tipo == 'salto'), None)
+                if not quer and k and ins[k][2].cond in ('<u', '>=u'):
+                    v = f'empresta({a}, {b}, carry)'
+                    out.append((pc, w, Ins(f'testa {v}', (), i.src + (18,), 'cmp', extra={'cmp': (v, '0')})))
+                    a2, b2, j = ins[k]
+                    ins[k] = a2, b2, replace(j, cond='!=' if j.cond == '<u' else '==')
+            else:
+                poe(f'{R[i.dst[0]]} = ({a} {o} {b}) {o} carry', False)
+            if quer:
+                poe('carry = carry2')
+            continue
+        if not acc:
+            out.append((pc, w, i))
+            continue
+        x = i.extra.get('acc')
+        mul = re.match(r'rMAC (\+?=) (\w+) \* (\w+) \((\w\w)\)$', i.txt)
+        des = re.match(r'(\w+) = (rMAC|r15) (<<s?|>>s?) (0x\w+|\d+)$', i.txt)
+        if x and x[0] == 'le':
+            poe(f'{NOME_ACC[x[1]]} = acc_{PARTE[x[2]]}({NOME_ACC[x[1]]}, {x[3]})')
+        elif x and x[0] == 'grava':
+            poe(f'{x[3]} = parte_{PARTE[x[2]]}({NOME_ACC[x[1]]})')
+            continue
+        elif x and x[0] == 'inteiro':
+            poe(f'MAC = acc_baixa(0, {R[x[3]]})')
+        elif i.txt.startswith('Div = rMAC / '):  # dividendo de 64 bits
+            r = i.txt[13:]
+            out.append((pc, w, Ins(f'Div = MAC / {r}', i.dst, (16, R.index(r)))))
+            continue
+        elif x and x[0] == 'poe':
+            poe(f'{NOME_ACC[x[1]]} = acc_{PARTE[x[2]]}({NOME_ACC[x[1]]}, {R[x[3]]})')
+        elif mul:
+            v = f'acc_mul_{mul.group(4).lower()}({mul.group(2)}, {mul.group(3)})'
+            poe(f'MAC = acc_soma(MAC, {v})' if mul.group(1) == '+=' else f'MAC = {v}', False)
+        elif x and x[0] == 'desloca' or des:
+            if x:
+                _, D, A, v, arit = x
+                D = 1 if D == 14 else D
+            else:
+                D, A = R.index(des.group(1)), R.index(des.group(2))
+                v, arit = int(des.group(4), 0) * (1 if '<' in des.group(3) else -1), des.group(3).endswith('s')
+            org = {1: 'MAC', 15: 'MACB'}.get(A) or f'acc_de({R[A]})'
+            v = org if v == 0 else f"acc_{'esq' if v > 0 else 'dirs' if arit else 'dir'}({org}, {abs(v)})"
+            if D not in (1, 15):
+                poe(f'{R[D]} = parte_meio({v})', False)
+                continue
+            poe(f"{NOME_ACC[D == 15]} = {v}", False)
+        else:
+            out.append((pc, w, i))
+            for r in (1, 15):
+                if r in i.dst:
+                    poe(f'{NOME_ACC[r == 15]} = acc_de({R[r]})')
+            continue
+        # a visao de 32 bits acompanha o acumulador
+        k = out[-1][2].dst[0]
+        poe(f"{'rMAC' if k == 16 else 'r15'} = parte_meio({R[k]})")
+    # acesso indireto por I0 logo depois de I0 = registrador
+    for n, (pc, w, i) in enumerate(out):
+        if i.txt == 'rMAC = u32[I0]':
+            k = next(q for q in range(n - 1, -1, -1) if out[q][2].txt.startswith('I0 = '))
+            r = out[k][2].txt[5:]
+            assert not any(R.index(r) in q[2].dst for q in out[k + 1:n])
+            out[n] = (pc, w, Ins(f'rMAC = u32[{r}]', (1,), (R.index(r),)))
+            out[k] = (out[k][0], out[k][1], Ins('nada'))
+    return out
